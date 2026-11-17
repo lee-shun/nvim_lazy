@@ -104,6 +104,7 @@ vim.o.listchars = "tab:»·,nbsp:+,trail:·,extends:→,precedes:←"
 vim.o.showbreak = "↪"
 
 -- 剪切板策略（判定顺序见下）：
+--   0) Windows → 用 Neovim 自带的系统剪切板（Win32 API，无需外部工具）
 --   1) 外部 X/Wayland 工具“真的可用”（跑一次无害读取，timeout 2s 防卡）→ xclip / xsel / wl-clipboard
 --   2) 在 tmux 里 → tmux 缓冲区（nvim 内置实现对 ≥3.2 用 load-buffer -w，会转发 OSC52 给外层终端）
 --   3) 纯 ssh（无 tmux）→ OSC52（不起外部进程，永远不会有 xclip 报错）
@@ -113,7 +114,8 @@ vim.o.showbreak = "↪"
 --   只看 DISPLAY 非空、不测可达性。tmux 里 DISPLAY 常是失效的 ssh X11 转发值
 --   （如 localhost:10.0），此时一旦启用 clipboard，yy 就会报
 --   "clipboard: error invoking xclip: Error: Can't open display: ..."。
--- 可用环境变量覆盖：NVIM_CLIPBOARD=xclip|xsel|wl-clipboard(=wl-copy)|tmux|osc52|none
+-- 可用环境变量覆盖：NVIM_CLIPBOARD=xclip|xsel|wl-clipboard(=wl-copy)|tmux|osc52|windows|none
+local machine = require("config.machine")
 local function clipboard_tool_ok(args)
     if vim.fn.executable(args[1]) == 0 then
         return false
@@ -135,7 +137,7 @@ end
 local clip_force = vim.env.NVIM_CLIPBOARD
 local force_alias = { ["wl-copy"] = "wl-clipboard" } -- 两种写法都收，避免静默回落自动判定
 local force_ok = {}
-for _, v in ipairs({ "xclip", "xsel", "wl-clipboard", "wl-copy", "tmux", "osc52", "none" }) do
+for _, v in ipairs({ "xclip", "xsel", "wl-clipboard", "wl-copy", "tmux", "osc52", "windows", "none" }) do
     force_ok[v] = true
 end
 if not force_ok[clip_force or ""] then
@@ -160,7 +162,16 @@ else
     clip_tool = "none"
 end
 
-if clip_tool == "xclip" then
+-- Windows：上面那套 X/Wayland/tmux/OSC52 探测在 Windows 上必然全部失败，clip_tool 会落到
+-- "none" → &clipboard 留空 → 普通 yy 进不了系统剪切板（只有显式 "+y 才走，而且 "+y
+-- 需要 has('clipboard')）。Neovim 在 Windows 自带系统剪切板（has('clipboard')=1，直接调
+-- Win32 API，不走 provider 脚本、不依赖 clip.exe），所以这里只需把 &clipboard 打开。
+-- 不想要同步：NVIM_CLIPBOARD=none（clip_tool="none" 可能是探测结果也可能是用户强制，
+-- 靠 clip_force 区分）
+local clip_forced_none = clip_force == "none"
+if machine.windows and not clip_forced_none and (clip_tool == "windows" or clip_tool == "none") then
+    vim.opt.clipboard:prepend("unnamedplus")
+elseif clip_tool == "xclip" then
     vim.g.clipboard = {
         name = "xclip",
         copy = {
