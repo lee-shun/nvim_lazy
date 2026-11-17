@@ -3,9 +3,6 @@
 local M = {}
 
 function M.setup()
-    -- 0. 机器差异（拉插件的代理）——必须在 lazy.nvim 引导之前生效
-    require("config.machine").apply_git_proxy()
-
     -- 1. Vim options and globals (must be set before plugin loading)
     require("config.options")
 
