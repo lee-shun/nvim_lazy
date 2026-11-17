@@ -1,3 +1,24 @@
+-- 补全在任何机器都开；coding=false 的机器（本机 Windows）不挂 lsp 源，
+-- 只剩 snippets / path / buffer / dictionary。见 lua/config/machine.lua。
+local coding = require("config.machine").coding
+
+-- 词典源只保留真实可读的路径：Windows 没有 /usr/share/dict/words，
+-- 硬喂给 cmp-dictionary 会在 luv 线程上报 ENOENT（启动噪声）。
+-- 一个路径都不可读时直接不挂 dictionary 源。
+-- 必须用显式 lambda：vim.tbl_filter 会给回调多传参数，
+-- 直接把 vim.fn.filereadable 当回调会得到假真值（实际不存在也入选）
+local dict_paths = vim.tbl_filter(function(path)
+    return vim.fn.filereadable(path) == 1
+end, { "/usr/share/dict/words" })
+
+local default_sources = coding and { "lsp" } or {}
+for _, src in ipairs({ "snippets", "path", "buffer" }) do
+    table.insert(default_sources, src)
+end
+if #dict_paths > 0 then
+    table.insert(default_sources, "dictionary")
+end
+
 return {
 	"saghen/blink.cmp",
 	version = "1.*",
@@ -13,14 +34,11 @@ return {
 		{
 			"uga-rosa/cmp-dictionary",
 			config = function()
-				local dict = {
-					["*"] = { "/usr/share/dict/words" },
-					ft = {
-						-- foo = { "/path/to/foo.dict" },
-					},
+				local ft_dict = {
+					-- foo = { "/path/to/foo.dict" },
 				}
 				require("cmp_dictionary").setup({
-					paths = dict["*"],
+					paths = dict_paths,
 					exact_length = 2,
 					first_case_insensitive = true,
 					document = {
@@ -32,8 +50,8 @@ return {
 				vim.api.nvim_create_autocmd("BufEnter", {
 					pattern = "*",
 					callback = function()
-						local paths = dict.ft[vim.bo.filetype] or {}
-						vim.list_extend(paths, dict["*"])
+						local paths = ft_dict[vim.bo.filetype] or {}
+						vim.list_extend(paths, dict_paths)
 						require("cmp_dictionary").setup({ paths = paths })
 					end,
 				})
@@ -178,7 +196,7 @@ return {
 
 			-- ====================== 源 ======================
 			sources = {
-				default = { "lsp", "snippets", "path", "buffer", "dictionary" },
+				default = default_sources,
 				-- 与旧 cmp 一致：TelescopePrompt 中禁用补全
 				per_filetype = {
 					TelescopePrompt = {},
