@@ -1,5 +1,6 @@
 return {
     "kkoomen/vim-doge",
+    enabled = require("config.machine").coding, -- 本机不写代码 → 不装/不加载
     ft = { "cpp", "c", "python" },
     build = ":call doge#install()",
     config = function()

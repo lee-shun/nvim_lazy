@@ -1,5 +1,6 @@
 return {
     "mfussenegger/nvim-dap",
+    enabled = require("config.machine").coding, -- 本机不写代码 → 不装/不加载
     event = "VeryLazy",
     dependencies = {
         {

@@ -11,6 +11,7 @@ return {
         -- 之前用自指 dir 指向 lua/plugins，会把该目录（非插件）加进 rtp。
         "buildrun",
         virtual = true,
+        enabled = require("config.machine").coding, -- 本机不写代码 → 无构建/运行/调试键位
         -- toggleterm 是构建/运行流程的真实依赖：之前只有 F12 触发其加载，
         -- 先按构建键会在 require("toggleterm.terminal") 处失败。
         -- （plenary 依赖已删：util.build 未使用，avante/obsidian 已声明）

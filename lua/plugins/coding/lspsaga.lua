@@ -1,5 +1,6 @@
 return {
     'nvimdev/lspsaga.nvim',
+    enabled = require("config.machine").coding, -- 本机不写代码 → 不装/不加载
     event = 'VeryLazy',
     config = function()
         require('lspsaga').setup({
