@@ -1,7 +1,10 @@
 -- 文件浏览器：nvim-tree → neo-tree（2025 起 LazyVim 默认；nvim-tree 已放缓更新）
 -- 源：filesystem / buffers / git_status 三个源，用 < 和 > 切换（source_selector 标签默认关）
 return {
-    "neo-tree.nvim",
+    -- 必须写全 owner/repo：只写 "neo-tree.nvim" 时 lazy 无法推导 URL，
+    -- 旧机器上因本地已是完整 git 仓（origin 已配好）而不报错，
+    -- 干净环境上会反复 clone 失败并卡住（Too many rounds of missing plugins）
+    "nvim-neo-tree/neo-tree.nvim",
     keys = {
         { "<leader>t", "<cmd>Neotree toggle<cr>", desc = "📁 File Explorer" },
     },
