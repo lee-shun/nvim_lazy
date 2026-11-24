@@ -42,6 +42,10 @@ return {
         }
     },
     dependencies = {
+        -- avante ≥ 0.5.0（commit a70bdaa / PR #3253）把 Avante 命令解析换到 mega.cmdparse，
+        -- 属硬依赖：不声明就在 VeryLazy 加载时报 module 'mega.cmdparse' not found。
+        -- 上游 release notes 给的写法就是这个。
+        { "ColinKennedy/mega.cmdparse", dependencies = { "ColinKennedy/mega.logging" } },
         "nvim-lua/plenary.nvim",
         "MunifTanjim/nui.nvim",
         --- The below dependencies are optional,
