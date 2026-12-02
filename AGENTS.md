@@ -56,6 +56,8 @@ tmp/                      → gitignored；跨会话状态写 tmp/nvim-improveme
 - **tex**：conceal 全局关（`conceallevel=0` + `vimtex_syntax_conceal_disable=1`）；`vimtex_syntax_enabled=0`（无高亮，用户已知）。vimtex 必须 eager 加载（viewer headless 反搜要 `:VimtexInverseSearch`）。
   - **viewer 按 OS 分**（`plugins/writing/vimtex.lua` 用 `machine.windows`）：Linux → `view_method='zathura'`；Windows → `view_method='general'` + `general_viewer='SumatraPDF'` + `general_options='-reuse-instance -forward-search @tex @line @pdf'`。**当前 vimtex 没有 `'sumatrapdf'` viewer**（`:h g:vimtex_view_method` 只列 general/galley/lektra/mupdf/sioyek/skim/zathura/zathura_simple），SumatraPDF 只能走 general。
   - ⚠️ general viewer 的 `_check` 把 viewer 字符串**按空格切了**再 `executable()`（`autoload/vimtex/view/general.vim`）：带空格的绝对路径（`C:\Program Files\...`）会被切成 `C:\Program` → 判不可执行、静默不开。本机 SumatraPDF 装在 Program Files 且不在 PATH → 配置里把目录补进 `vim.env.PATH`、viewer 用裸名（`NVIM_SUMATRA_PDF_DIR` 覆盖路径）。
+  - **tex 补全**：vimtex 的 LaTeX 补全全在 `omnifunc=vimtex#complete#omnifunc`（不是 LSP），blink.cmp 必须显式挂内置 `omni` 源（`sources.per_filetype.tex = { inherit_defaults = true, "omni" }` + provider `blink.cmp.sources.complete_func`）才有候选；坑见 §4.6。snippet 侧：本地 `snip/snippets/latex.json` 靠 luasnip spec 里 `rtp:append(stdpath('config').."/snip/")` 才进得来（`from_vscode.lazy_load()` 只扫 rtp）。
+  - **gf 跳转**：`lua/lang/tex.lua` 接管 `includeexpr`（剥花括号 + pcall 兜底），原因见 §4.6。
 - **键位约定**：`mapleader=" "`，**`maplocalleader=","`**（markdown-plus 等 buffer 局部键都是 `,x` 开头；其表格键前缀也统一为 `,t`）。insert 弹框导航全交给 blink.cmp（勿再加全局 `<cr>`/`<Tab>` expr 映射，曾因此产生 S-Tab bug）。
 - **有意保留的冗余**（用户拍板，别顺手清理）：spectre+live_grep、vista+lspsaga（lspsaga 只留 winbar/diagnostic/action）、ibl+rainbow-delimiters+indent-rainbowline 三者、AI 四件套（avante/pi/llama.vim FIM/opencode 已禁用）。已删：undotree（用 telescope-undo `<leader>fu`）、mini.bufremove（用 telescope buffers `<leader>fb`+picker 内 `<leader>d`）。
 
@@ -143,6 +145,11 @@ io.write('clients: ', #vim.lsp.get_clients({bufnr=0}), '\n')" -c "qa!"
 
 ### 4.5 Lua 语法
 29. `{...}[k]`（table constructor 直接下标）**不合法**，先存局部变量再索引。
+
+### 4.6 补全与 LaTeX 编辑链（2026-12 踩的）
+30. **blink.cmp 里没有 omnifunc 就不算“有补全”**：vimtex 的 `\command`/环境名/`\ref`/`\cite`/包名全在 omnifunc 里，不是 LSP 源；`coding=false` 的机器连 lsp 源都没有，不挂 `omni` 就等于没有 LaTeX 候选。headless 验证法：`require("blink.cmp.sources.complete_func").new("omni", {opts={complete_func=...}}):get_completions({line=..., cursor={1,4}}, resolve)` 直接取候选（`enabled()` 要求 insert 模式，headless 下跳过它）。
+31. **`isfname` 默认含 `{}` → `gf` 抓到的文本带花括号**；vimtex 的 includeexpr 把它原样吐给 `glob()`（`fnameescape()` 不转义 `{}`）→ **E219: Missing {. / E220: Missing }.**（glob 的花括号组里含 `/`、或有落单 `}` 就炸）。触发条件还包括 vimtex 的前置解析失败（它的 input 正则 `g:vimtex#re#tex_input` 要求命令在**行首**，所以注释掉的 `\input{...}` 也算失败）。诊断口诀：报错时光标处 `:echo expand('<cfile>')`，看到花括号就是它。已用 `lang/tex.lua` 的 `include_expr()` 包一层（LangDispatch 的 FileType autocmd 在 ftplugin 之后跑，所以能覆盖 vimtex 设的 includeexpr）。
+32. **`util/wrap.lua` 的光标落点**：目标列 = 原字节列 + **插入起点偏移**（`s_start-1`）+ 前缀宽度，少任一项光标就落进插入的 `pattern{` 里；多字节落点要退到字符首字节（`clamp_cursor` 已做）；退出可视模式用 `feedkeys(esc, "nx")` **先退再落光标**（`x` 标志会立即处理 typeahead，headless 也能测落点），调用方（`lang/tex.lua` 的 `<leader>xb`）不能再补第二个 `<Esc>`。语义：光标留在被包内容本身上，选区在哪一端就停在哪一端。
 
 ## 5. 工作方法论
 
