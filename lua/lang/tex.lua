@@ -11,6 +11,18 @@ function M.setup(buf)
     -- 文本上报 E219/E220）
     vim.bo[buf].includeexpr = 'v:lua.require("lang.tex").include_expr()'
 
+    -- gd：这台机器 tex 没有 LSP，原生 gd 只能“当前 buffer + 往回找”，跳不了
+    -- chapters/*.tex（实测：定义在后 / 跳文件都不跳）。这里用 vim.keymap.set
+    -- 直接注册（不走 wk.add：wk.add 只排队给 which-key，headless 下根不了）。
+    -- 以后在 Linux 上挂 texlab：有 client 就走 LSP 的 definition。
+    vim.keymap.set("n", "gd", function()
+        if #vim.lsp.get_clients({ bufnr = buf }) > 0 then
+            vim.lsp.buf.definition()
+            return
+        end
+        require("util.tex_jump").goto_definition()
+    end, { buffer = buf, desc = "📍 Go to definition（LSP 优先，否则 TeX 跳文件）" })
+
     local wk = require("which-key")
 
     wk.add({

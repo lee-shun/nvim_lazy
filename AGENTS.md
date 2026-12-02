@@ -58,6 +58,7 @@ tmp/                      → gitignored；跨会话状态写 tmp/nvim-improveme
   - ⚠️ general viewer 的 `_check` 把 viewer 字符串**按空格切了**再 `executable()`（`autoload/vimtex/view/general.vim`）：带空格的绝对路径（`C:\Program Files\...`）会被切成 `C:\Program` → 判不可执行、静默不开。本机 SumatraPDF 装在 Program Files 且不在 PATH → 配置里把目录补进 `vim.env.PATH`、viewer 用裸名（`NVIM_SUMATRA_PDF_DIR` 覆盖路径）。
   - **tex 补全**：vimtex 的 LaTeX 补全全在 `omnifunc=vimtex#complete#omnifunc`（不是 LSP），blink.cmp 必须显式挂内置 `omni` 源（`sources.per_filetype.tex = { inherit_defaults = true, "omni" }` + provider `blink.cmp.sources.complete_func`）才有候选；坑见 §4.6。snippet 侧：本地 `snip/snippets/latex.json` 靠 luasnip spec 里 `rtp:append(stdpath('config').."/snip/")` 才进得来（`from_vscode.lazy_load()` 只扫 rtp）。
   - **gf 跳转**：`lua/lang/tex.lua` 接管 `includeexpr`（剥花括号 + pcall 兜底），原因见 §4.6。
+  - **gd 跳转**：tex 里没有语言服务器时，`gd` 由 `lang/tex.lua` 用 `vim.keymap.set` buffer-local 注册：有 LSP client → `vim.lsp.buf.definition()`（Linux 那台以后挂 texlab 自动走这条）；没 LSP → `lua/util/tex_jump.lua` 跳文件找 label / bib key / 命令与环境定义。本机不装 texlab（coding=false）。
 - **键位约定**：`mapleader=" "`，**`maplocalleader=","`**（markdown-plus 等 buffer 局部键都是 `,x` 开头；其表格键前缀也统一为 `,t`）。insert 弹框导航全交给 blink.cmp（勿再加全局 `<cr>`/`<Tab>` expr 映射，曾因此产生 S-Tab bug）。
 - **有意保留的冗余**（用户拍板，别顺手清理）：spectre+live_grep、vista+lspsaga（lspsaga 只留 winbar/diagnostic/action）、ibl+rainbow-delimiters+indent-rainbowline 三者、AI 四件套（avante/pi/llama.vim FIM/opencode 已禁用）。已删：undotree（用 telescope-undo `<leader>fu`）、mini.bufremove（用 telescope buffers `<leader>fb`+picker 内 `<leader>d`）。
 
@@ -150,6 +151,9 @@ io.write('clients: ', #vim.lsp.get_clients({bufnr=0}), '\n')" -c "qa!"
 30. **blink.cmp 里没有 omnifunc 就不算“有补全”**：vimtex 的 `\command`/环境名/`\ref`/`\cite`/包名全在 omnifunc 里，不是 LSP 源；`coding=false` 的机器连 lsp 源都没有，不挂 `omni` 就等于没有 LaTeX 候选。headless 验证法：`require("blink.cmp.sources.complete_func").new("omni", {opts={complete_func=...}}):get_completions({line=..., cursor={1,4}}, resolve)` 直接取候选（`enabled()` 要求 insert 模式，headless 下跳过它）。
 31. **`isfname` 默认含 `{}` → `gf` 抓到的文本带花括号**；vimtex 的 includeexpr 把它原样吐给 `glob()`（`fnameescape()` 不转义 `{}`）→ **E219: Missing {. / E220: Missing }.**（glob 的花括号组里含 `/`、或有落单 `}` 就炸）。触发条件还包括 vimtex 的前置解析失败（它的 input 正则 `g:vimtex#re#tex_input` 要求命令在**行首**，所以注释掉的 `\input{...}` 也算失败）。诊断口诀：报错时光标处 `:echo expand('<cfile>')`，看到花括号就是它。已用 `lang/tex.lua` 的 `include_expr()` 包一层（LangDispatch 的 FileType autocmd 在 ftplugin 之后跑，所以能覆盖 vimtex 设的 includeexpr）。
 32. **`util/wrap.lua` 的光标落点**：目标列 = 原字节列 + **插入起点偏移**（`s_start-1`）+ 前缀宽度，少任一项光标就落进插入的 `pattern{` 里；多字节落点要退到字符首字节（`clamp_cursor` 已做）；退出可视模式用 `feedkeys(esc, "nx")` **先退再落光标**（`x` 标志会立即处理 typeahead，headless 也能测落点），调用方（`lang/tex.lua` 的 `<leader>xb`）不能再补第二个 `<Esc>`。语义：光标留在被包内容本身上，选区在哪一端就停在哪一端。
+33. **原生 `gd` 在 LaTeX 里只能“当前 buffer + 往回找”**（实测：定义在后不跳、`gD` 也不跳、跳文件不跳；`vimtex` 只给了 `define` 模式）。tex 的 `gd` 已接 `util/tex_jump.lua`：`\ref`/`\label` key、`\cite` 的 bib key、命令与环境定义，rg 优先，没 rg 用 `glob(root..'/**/*.tex')` + Vim 正则兜底；命中多个就迳 quickfix（`qf=N`）。
+34. **`wk.add()` 不建键位**：它只把 spec 塞进 `which-key._queue`，只有 `setup()` 时排空才会 `vim.keymap.set`（headless 里永远排不空：`did_setup=true` 但 `#_queue=4`，`nmap <leader>xb` 返回 No mapping）→ 需要确定生效、能被测试的键位（如 `gd`）用 `vim.keymap.set({buffer=buf})` 直注册，wk.add 只当标签用。
+35. 本轮新增的 Vim 侧坑：very magic 下 **`\>` 不命中**（`\v...\foo\>` → -1），词尾用 `\ze([^a-zA-Z]|$)`（rg 侧用 `\b`）；`vim.fs.find` 的 `**` **不向下递归**（实测 n=0），递归找文件用 `vim.fn.glob(root .. '/**/*.tex', false, true)`；`\%c` 在 `match/matchstrpos` 里不支持（E1273，只有搜索类命令可用）；rg 的转义不能用 `vim.pesc`（它转义的 `\%` 在 Rust regex 里非法）。
 
 ## 5. 工作方法论
 
