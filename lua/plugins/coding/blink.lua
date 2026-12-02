@@ -199,6 +199,10 @@ return {
 				default = default_sources,
 				-- 与旧 cmp 一致：TelescopePrompt 中禁用补全
 				per_filetype = {
+					-- tex：挂上内置 omni 源（= 调 &omnifunc = vimtex#complete#omnifunc），
+					-- 才有 \command / 环境名 / \ref / \cite / 包名的候选；
+					-- 不挂 omni 时 tex 只有 snippets/path/buffer——“没有 latex 语法补全”的原因
+					tex = { inherit_defaults = true, "omni" },
 					TelescopePrompt = {},
 					-- π prompt 窗口：启用 pi.nvim 原生 blink 源（@mentions / /commands）
 					["pi-chat-prompt"] = { "pi" },
@@ -207,6 +211,21 @@ return {
 					AvantePromptInput = { "avante_prompt_mentions" },
 				},
 				providers = {
+					-- omni：Neovim complete-function（omnifunc）。tex 下由 vimtex 提供
+					-- \command、\begin{env} 环境名、\ref/\cite 键、\usepackage 包名
+					omni = {
+						name = "Omni",
+						module = "blink.cmp.sources.complete_func",
+						enabled = function()
+							return vim.bo.omnifunc ~= ""
+								and vim.bo.omnifunc ~= "v:lua.vim.lsp.omnifunc"
+						end,
+						score_offset = 95,
+						max_items = 30,
+						opts = {
+							complete_func = function() return vim.bo.omnifunc end,
+						},
+					},
 					-- LSP：注释里自动过滤（原 entry_filter 逻辑）
 					lsp = {
 						enabled = function()
