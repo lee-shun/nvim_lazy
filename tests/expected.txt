@@ -1,0 +1,35 @@
+-- tests/regression.lua 的期望快照（31 条；本行与下面 -- 开头的注释不参与比对）
+-- 重跑：nvim --headless -c 'runtime tests/regression.lua' -c 'qa!'  → 末尾要看到「对账: 31/31 一致」
+-- 有 rg / 没 rg 两条路径都要跑，结果必须一致（没 rg 时把 PATH 里的 ripgrep 和 .pi/agent/bin 去掉）
+-- 注意：blink 候选数跟本机 TeX 安装有关；换机器后先核对差异再更新本文件
+wrap 1 v 左→右    mode=v3l buffer=[alpha \boldsymbol{beta} gamma] cursor={1,21} 光标下=[a] 之后模式=n
+wrap 2 v 右→左    mode=v3h buffer=[alpha \boldsymbol{beta} gamma] cursor={1,18} 光标下=[b] 之后模式=n
+wrap 3 V 两行光标首行 mode=k   buffer=[\boldsymbol{alpha} | \boldsymbol{beta}] cursor={1,12} 光标下=[a] 之后模式=n
+wrap 4 C-v 块        mode=l   buffer=[a\boldsymbol{bc}d | w\boldsymbol{xy}z] cursor={2,14} 光标下=[y] 之后模式=n
+wrap 5 n 单字符    mode=n   buffer=[alpha be\boldsymbol{t}a gamma] cursor={1,20} 光标下=[t] 之后模式=n
+wrap 6 v 跨行       mode=vj  buffer=[x\boldsymbol{ay | bb}] cursor={2,1} 光标下=[b] 之后模式=n
+wrap 7 v 多字节    mode=vl  buffer=[状态 x = \boldsymbol{重力} 场] cursor={1,26} 光标下=[力] 之后模式=n
+wrap 8 n 多字节    mode=n   buffer=[状态 x = \boldsymbol{重}力 场] cursor={1,23} 光标下=[重] 之后模式=n
+wrap 9 v 块到行尾 C-v $ mode=$   buffer=[a\boldsymbol{bc} | d\boldsymbol{e} | fghi] cursor={2,13} 光标下=[e] 之后模式=n
+wrap 10 v 空行混选 V mode=Vjj buffer=[\boldsymbol{one} |  | \boldsymbol{three}] cursor={3,12} 光标下=[t] 之后模式=n
+wrap 11 v 单字符选区 mode=v   buffer=[hello \boldsymbol{w}orld] cursor={1,18} 光标下=[w] 之后模式=n
+wrap 12 v 跨行含制表 mode=vj  buffer=[a	\boldsymbol{bc | d	e}] cursor={2,2} 光标下=[e] 之后模式=n
+jump label key                main.tex:4 词=eq:x 目标=ref/eq:x handled=true   -> ch1.tex:3 [\begin{equation}\label{eq:x}] qf=1
+jump label 光标在 ref 上  main.tex:4 词=ref 目标=ref/eq:x handled=true   -> ch1.tex:3 [\begin{equation}\label{eq:x}] qf=1
+jump label 多个命中       main.tex:4 词=ref 目标=ref/sec:a handled=true   -> ch1.tex:6 [\section{A}\label{sec:a}] qf=2
+jump bib key                  main.tex:4 词=doe2020 目标=cite/doe2020 handled=true   -> refs.bib:1 [@article{doe2020,] qf=1
+jump 命令                   main.tex:4 词=foo 目标=nil/nil handled=true   -> ch1.tex:1 [\newcommand{\foo}{cross-file comma] qf=1
+jump 环境                   main.tex:4 词=myenv 目标=begin/myenv handled=true   -> ch1.tex:2 [\newenvironment{myenv}{begin}{end}] qf=1
+jump 命令定义在后       same.tex:3 词=bar 目标=nil/nil handled=true   -> same.tex:5 [\newcommand{\bar}{defined later}] qf=1
+jump label 在后             same.tex:3 词=eq:y 目标=ref/eq:y handled=true   -> same.tex:6 [\begin{equation}\label{eq:y}] qf=1
+jump input 走 gf             main.tex:2 词=chapters 目标=input/chapters/ch1.tex handled=true   -> ch1.tex:2 [\newenvironment{myenv}{begin}{end}] qf=1
+jump bibitem 手写           cite2.tex:3 词=oldkey 目标=bibitem/oldkey handled=false  -> cite2.tex:3 [\bibitem{oldkey} 手写的 bibliog] qf=1
+jump 找不到目标          nohit.tex:3 词=missing:key 目标=ref/missing:key handled=false  -> nohit.tex:3 [\ref{missing:key}] qf=1
+jump gd 映射端到端       main.tex:4 词=eq:x 目标=ref/eq:x handled=keymap -> ch1.tex:3 [\begin{equation}\label{eq:x}] qf=1
+gf   注释掉的 input       -> a.tex:1 includeexpr=v:lua.require("lang.tex").include_expr()
+gf   裸的 {a/b}             -> gf_main.tex:3 includeexpr=v:lua.require("lang.tex").include_expr()
+gf   正常 input             -> a.tex:1 includeexpr=v:lua.require("lang.tex").include_expr()
+blink per_filetype.tex 含 omni=true provider=blink.cmp.sources.complete_func score=95 max=30 inherit=true
+blink [\beg              ] 候选=1 例=begin
+blink [\usepackage{amsm  ] 候选=29 例=amsppt,amsaddr,amscdx
+blink [\begin{doc        ] 候选=1 例=document

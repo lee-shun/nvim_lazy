@@ -1,68 +1,75 @@
--- LaTeX 跨文件 "go to definition"（没有语言服务器时用；gd 的接线见 lang/tex.lua）。
--- 目标三类：
---   1) \ref/\eqref/\autoref/\cref/\pageref/... 的 label   → 找 \label{key}
---   2) \cite 系的 bib key                                 → 找 .bib 条目 / \bibitem
---   3) 命令名与环境名（光标在 \foo 或 \begin{myenv} 上）   → 找 \newcommand/\def/\newenvironment
--- 搜索优先用 rg（本机 ripgrep 在 PATH）；没有 rg 时退回 vimtex 的工程解析
--- （vimtex#parser#tex 的 detailed 结果 = {file, line, text} 三元组）。
+-- LaTeX 跨文件 "go to definition"（没有语言服务器时用；键位接线见 lang/tex.lua 的 gd）。
+-- 三类目标：\ref 系的 label → \label{key}；\cite 系的 bib key → .bib 条目/\bibitem；
+-- 命令与环境名 → \newcommand/\def/\newenvironment…。\input 族交给 gf。
+-- 匹配只用「字面串 + 词尾检查」，不用正则（Vim 正则和 rg 正则转义规则不同，一套字面串更好维护）；
+-- rg 只用来列工程里的文件（顺带尊重 .gitignore），没 rg 就 glob 递归。
 
 local M = {}
 
--- include 族：这类直接借用 gf（'includeexpr' 已在 lang/tex.lua 接管）
-local INCLUDE_CMDS = {
-	input = true,
-	include = true,
-	includeonly = true,
-	subfile = true,
-	subimport = true,
-	import = true,
-	InputIfFileExists = true,
+local INCLUDE_CMDS = { -- 这类跳的是文件，交给 gf
+	input = true, include = true, includeonly = true, subfile = true,
+	subimport = true, import = true, InputIfFileExists = true,
 }
 
----rg（Rust regex）的元字符转义。不能用 vim.pesc：它转义的 \% 在 rg 里是非法转义。
----@param s string
+-- 定义命令：命令名形式（前面带 \）与环境名形式（写在 {…} 里）
+local DEF_CMD_HEADS = {
+	[[\newcommand]], [[\renewcommand]], [[\DeclareMathOperator]], [[\DeclareDocumentCommand]],
+	[[\def]], [[\let]], [[\gdef]], [[\edef]],
+}
+local DEF_ENV_HEADS = { [[\newenvironment]], [[\renewenvironment]] }
+
+local WHAT = { label = "label ", bib = "bib key ", def = "命令/环境 " }
+
+-- ---------------------------------------------------------------------------
+-- 工程范围
+-- ---------------------------------------------------------------------------
+
+---工程根（vimtex 没起来时退回当前文件所在目录）
 ---@return string
-local function re_esc(s)
-	return (s:gsub("[%-%.^$|?%*+%(%)%[%]{}\\]", "\\%0"))
+function M.project_root()
+	local ok, root = pcall(function()
+		return vim.b.vimtex.root
+	end)
+	return (ok and root) or vim.fn.expand("%:p:h")
 end
 
----紧接在 { 之前的命令名（允许中间有空格或 [选项]）
----@param s string
----@return string?
-local function cmd_before(s)
-	s = s:gsub("%s+$", "")
-	s = s:gsub("%[%b[]%s*$", "") -- 尾部可能的 [选项]
-	return s:match([=[\([a-zA-Z@]+)$]=])
-end
-
----参数里的逗号列表（\ref{a,b}）取光标所在那段
----@param content string
----@param off number content 内的 0-based 偏移
----@return string
-local function segment(content, off)
-	local start = 1
-	local i = 1
-	while i <= #content do
-		if content:byte(i) == 44 then -- ','
-			if off < i - 1 then
-				break
+---工程里的 .tex/.bib（排序 → 命中顺序稳定，有 rg / 没 rg 都一样）
+---@param root string
+---@return string[]
+local function project_files(root)
+	local files = {}
+	if vim.fn.executable("rg") == 1 then
+		local ok, out = pcall(function()
+			local r = vim.system({ "rg", "--files", "-g", "*.tex", "-g", "*.bib", root }, { text = true }):wait()
+			return r.stdout or ""
+		end)
+		if ok then
+			for f in out:gmatch("[^\r\n]+") do
+				files[#files + 1] = f
 			end
-			start = i + 1
 		end
-		i = i + 1
 	end
-	local seg = content:sub(start, (i > #content) and #content or (i - 1))
-	return (seg:match("^%s*(.-)%s*$"))
+	if #files == 0 then
+		for _, pat in ipairs({ "/**/*.tex", "/**/*.bib" }) do
+			for _, f in ipairs(vim.fn.glob(root .. pat, false, true)) do
+				files[#files + 1] = f
+			end
+		end
+	end
+	table.sort(files)
+	return files
 end
 
----光标所在的 [a-zA-Z@] 词边界（0-based 半开 [a, b)）。
----不用 Vim 正则的 \%c：游标类原子在 match/matchstrpos 里不支持（E1273）。
+-- ---------------------------------------------------------------------------
+-- 光标下的目标是什么
+-- ---------------------------------------------------------------------------
+
+---光标所在的 [a-zA-Z@] 词边界（0-based 半开区间 [a, b)）
 ---@param line string
----@param col number 0-based 光标列
----@return number, number
+---@param col integer 0-based
+---@return integer, integer
 local function word_at(line, col)
-	-- 光标正好在反斜杠上时，词从下一个字节起
-	if line:sub(col + 1, col + 1) == "\\" then
+	if line:sub(col + 1, col + 1) == "\\" then -- 光标正好压在反斜杠上
 		col = col + 1
 	end
 	local a, b = col, col
@@ -75,14 +82,42 @@ local function word_at(line, col)
 	return a, b
 end
 
----找出光标所属的 \cmd{...}：光标可以在参数里，也可以在命令名上（\ref{ 还没进去）。
+---逗号列表（\ref{a,b}）里光标所在的那一段；空则退回光标下的词
+---@param content string
+---@param off integer content 内的 0-based 偏移
+---@return string
+local function segment(content, off)
+	local start, i = 1, 1
+	while i <= #content do
+		if content:byte(i) == 44 then -- ','
+			if off < i - 1 then
+				break
+			end
+			start = i + 1
+		end
+		i = i + 1
+	end
+	local seg = content:sub(start, math.min(i - 1, #content)):match("^%s*(.-)%s*$")
+	return seg ~= "" and seg or vim.fn.expand("<cword>")
+end
+
+---紧邻 { 之前的命令名（允许中间有空格或 [选项]）
+---Lua 模式里反斜杠不是转义符：`\(` = 字面反斜杠 + 开 capture；写 `\\(` 就变成要匹配两个反斜杠
+---@param s string
+---@return string?
+local function cmd_before(s)
+	s = s:gsub("%s+$", ""):gsub("%[%b[]%s*$", "")
+	return s:match([=[\([a-zA-Z@]+)$]=])
+end
+
+---光标所属的 \cmd{…}：光标可以在参数里，也可以停在命令名上（\ref{ 还没进去）
 ---@return string? cmd, string? seg
 local function enclosing_arg()
-	local _, col = unpack(vim.api.nvim_win_get_cursor(0)) -- col: 0-based 字节列
+	local _, col = unpack(vim.api.nvim_win_get_cursor(0))
 	local line = vim.api.nvim_get_current_line()
-
-	-- 1) 光标在参数里：before 里最后一个 {，且它的 } 在光标之后
 	local before = line:sub(1, col)
+
+	-- 光标在参数里：before 里最后一个 {，且它的 } 在光标之后
 	local open = before:match("^.*{")
 	if open then
 		local open_i = #open
@@ -95,10 +130,10 @@ local function enclosing_arg()
 		end
 	end
 
-	-- 2) 光标在命令名上：往后看 \cmd 后面紧跟的不是 { 吗
+	-- 光标停在命令名上：往后看是不是紧跟 {
+	-- （前面已经闭合的 {…} 不算，比如 \ref{eq:x} 里光标在第二个 \ref 上）
 	local a, b = word_at(line, col)
-	local name = line:sub(a + 1, b)
-	local rest = line:sub(b + 1)
+	local name, rest = line:sub(a + 1, b), line:sub(b + 1)
 	local gap = rest:match("^%s*") or ""
 	if name:match("^[a-zA-Z@]+$") and rest:sub(#gap + 1, #gap + 1) == "{" then
 		local open_i = b + 1 + #gap
@@ -107,77 +142,122 @@ local function enclosing_arg()
 			return name, segment(line:sub(open_i + 1, close_i - 1), 0)
 		end
 	end
-
 	return nil
 end
 
----工程根（vimtex 没起来时退回当前文件所在目录）
----@return string
-local function project_scope()
-	local ok_root, root = pcall(function()
-		return vim.b.vimtex.root
-	end)
-	return (ok_root and root) or vim.fn.expand("%:p:h")
+---要搜的东西 = kind（file|label|bib|def）+ needle
+---@return string? kind, string? needle
+local function goal()
+	local cmd, seg = enclosing_arg()
+	if cmd and INCLUDE_CMDS[cmd] then
+		return "file"
+	end
+	if cmd and cmd:match("cite") then
+		return "bib", seg
+	end
+	if cmd and (cmd:match("ref$") or cmd == "label") then
+		return "label", seg
+	end
+	local word = vim.fn.expand("<cword>")
+	if word == "" then
+		return nil
+	end
+	if word:match(":") then -- eq:x 这类 key
+		return "label", word
+	end
+	return "def", word
 end
 
----@param patterns string[] rg 的多个 -e 模式
----@param root string
----@return {filename:string,lnum:number,text:string}[]
-local function search_with_rg(patterns, root)
-	local args = { "rg", "-n", "--no-heading", "--color", "never", "-g", "*.tex", "-g", "*.bib" }
-	for _, p in ipairs(patterns) do
-		args[#args + 1] = "-e"
-		args[#args + 1] = p
-	end
-	args[#args + 1] = root
+-- ---------------------------------------------------------------------------
+-- 匹配：字面串 + 词尾检查
+-- ---------------------------------------------------------------------------
 
-	local ok, out = pcall(function()
-		local res = vim.system(args, { text = true }):wait()
-		return res.stdout or ""
-	end)
-	if not ok then
-		return {}
+---行里出现字面串 lit，且紧随其后的不是名字字符（\foo 不命中 \foobar）
+---@param line string
+---@param lit string
+---@return boolean
+local function has_wordlit(line, lit)
+	local from = 1
+	while true do
+		local s, e = line:find(lit, from, true)
+		if not s then
+			return false
+		end
+		local nxt = line:sub(e + 1, e + 1)
+		if nxt == "" or not nxt:match("[%w@]") then
+			return true
+		end
+		from = s + 1
 	end
+end
 
-	local hits = {}
-	for l in out:gmatch("[^\r\n]+") do
-		local f, n, text = l:match("^(.-):(%d+):(.*)$")
-		if f and n then
-			hits[#hits + 1] = { filename = f, lnum = tonumber(n), text = text }
+---@param name string
+---@return string[]
+local function def_literals(name)
+	local out = {}
+	for _, head in ipairs(DEF_CMD_HEADS) do
+		for _, sep in ipairs({ "{\\", "*{\\", "\\", "*\\" }) do
+			out[#out + 1] = head .. sep .. name
 		end
 	end
-	return hits
+	for _, head in ipairs(DEF_ENV_HEADS) do
+		for _, sep in ipairs({ "{", "*{" }) do
+			out[#out + 1] = head .. sep .. name
+		end
+	end
+	return out
 end
 
----没有 rg 时的兜底：自己扫工程目录下的 .tex/.bib（不依赖 latexmk / fls）
----@param vim_patterns string[] Vim very-magic 模式
----@param root string
----@return {filename:string,lnum:number,text:string}[]
-local function search_with_file_scan(vim_patterns, root)
-	-- vim.fs.find 的 ** 不往下递归（实测 n=0），用 glob() 的 **
-	-- （注：路径里含 glob 元字符时不可靠，rg 才是主路径）
-	local ok, files = pcall(function()
-		return vim.fn.glob(root .. "/**/*.tex", false, true)
-	end)
-	if not ok or type(files) ~= "table" then
-		return {}
+---一类目标对应的字面串，以及要不要词尾检查
+---@param kind string
+---@param needle string
+---@return string[], boolean
+local function literals_for(kind, needle)
+	if kind == "label" then
+		return { [==[\label{]==] .. needle .. "}", [==[\newlabel{]==] .. needle .. "}" }, false
 	end
-	for _, f in ipairs(vim.fn.glob(root .. "/**/*.bib", false, true)) do
-		files[#files + 1] = f
+	if kind == "bib" then
+		return { [==[\bibitem{]==] .. needle .. "}" }, false
 	end
+	return def_literals(needle), true
+end
 
+---.bib 条目 `{ key,`（花括号后允许空格）
+---@param line string
+---@param key string
+---@return boolean
+local function has_bib_entry(line, key)
+	return line:find("%{%s*" .. key:gsub("([^%w])", "%%%1") .. "%s*,", 1) ~= nil
+end
+
+---@param kind string
+---@param needle string
+---@param line string
+---@return boolean
+local function matches(kind, needle, line)
+	local lits, need_wordend = literals_for(kind, needle)
+	for _, lit in ipairs(lits) do
+		if (need_wordend and has_wordlit(line, lit)) or line:find(lit, 1, true) then
+			return true
+		end
+	end
+	return kind == "bib" and has_bib_entry(line, needle)
+end
+
+---扫工程文件 → quickfix 条目
+---@param kind string
+---@param needle string
+---@return {filename:string,lnum:number,text:string}[]
+local function scan(kind, needle)
 	local hits = {}
-	for _, file in ipairs(files) do
+	for _, file in ipairs(project_files(M.project_root())) do
 		local f = io.open(file, "r")
 		if f then
 			local n = 0
 			for line in f:lines() do
 				n = n + 1
-				for _, p in ipairs(vim_patterns) do
-					if vim.fn.match(line, p) ~= -1 then
-						hits[#hits + 1] = { filename = file, lnum = n, text = line }
-						break
-					end
+				if matches(kind, needle, line) then
+					hits[#hits + 1] = { filename = file, lnum = n, text = line }
 				end
 			end
 			f:close()
@@ -186,19 +266,7 @@ local function search_with_file_scan(vim_patterns, root)
 	return hits
 end
 
----@param rg_patterns string[]
----@param vim_patterns string[]
----@return {filename:string,lnum:number,text:string}[]
-local function search(rg_patterns, vim_patterns)
-	local root = project_scope()
-	local hits = search_with_rg(rg_patterns, root)
-	if #hits == 0 then
-		hits = search_with_file_scan(vim_patterns, root)
-	end
-	return hits
-end
-
----命中结果放进 quickfix 并跳第一个；多个命中时把窗口留着
+---命中放进 quickfix 并跳第一个；多个命中时把窗口留着
 ---@param hits {filename:string,lnum:number,text:string}[]
 ---@param what string
 ---@return boolean found
@@ -218,86 +286,19 @@ local function jump(hits, what)
 	return true
 end
 
-local function key_of(seg)
-	local s = (seg or ""):match("^%s*(.-)%s*$")
-	if s ~= "" then
-		return s
-	end
-	return vim.fn.expand("<cword>")
-end
-
 ---按光标下的东西跨文件找定义。返回值 = 是否处理了（不等于是否找到）。
 function M.goto_definition()
-	local cmd, seg = enclosing_arg()
-
-	if cmd and INCLUDE_CMDS[cmd] then
+	local kind, needle = goal()
+	if kind == "file" then
 		vim.cmd("normal! gf")
 		return true
-	end
-
-	-- \cite 族 → bib 条目 / \bibitem
-	if cmd and cmd:match("cite") then
-		local key = key_of(seg)
-		local e = re_esc(key)
-		local hits = search({
-			"\\{\\s*" .. e .. "\\s*,",
-			"\\\\bibitem(\\[[^]]*\\])?\\{" .. e .. "\\}",
-		}, {
-			"\\v\\{\\s*" .. vim.pesc(key) .. "\\s*,",
-			[==[\v\\bibitem(\[[^]]*\])?\{]==] .. vim.pesc(key) .. [[\}]],
-		})
-		return jump(hits, "bib key " .. key)
-	end
-
-	-- \ref 族 / 光标直接在 \label{...} 上
-	if cmd and (cmd:match("ref$") or cmd == "label") then
-		local key = key_of(seg)
-		local e = re_esc(key)
-		local hits = search({
-			"\\\\(new)?label\\s*\\{" .. e .. "\\}",
-		}, {
-			"\\v\\\\(new)?label\\s*\\{" .. vim.pesc(key) .. "\\}",
-		})
-		return jump(hits, "label " .. key)
-	end
-
-	-- 不在参数里：<cword> 含 ':' 之类 → 也先当 label key 试
-	local word = vim.fn.expand("<cword>")
-	if word == "" then
+	elseif not kind then
 		return false
 	end
-	if word:match(":") then
-		local e = re_esc(word)
-		local hits = search({
-			"\\\\(new)?label\\s*\\{" .. e .. "\\}",
-			"\\{\\s*" .. e .. "\\s*,",
-		}, {
-			"\\v\\\\(new)?label\\s*\\{" .. vim.pesc(word) .. "\\}",
-			"\\v\\{\\s*" .. vim.pesc(word) .. "\\s*,",
-		})
-		if jump(hits, "label/key " .. word) then
-			return true
-		end
-	end
-
-	-- 命令名 / 环境名 → 找定义
-	local e = re_esc(word)
-	local hits = search({
-		"\\\\(re)?newcommand\\*?\\s*\\{?\\\\" .. e .. "\\b",
-		"\\\\(re)?newenvironment\\*?\\s*\\{" .. e .. "\\b",
-		"\\\\(re)?(def|let)\\s*\\\\" .. e .. "\\b",
-		"\\\\DeclareMathOperator\\*?\\s*\\{\\\\" .. e,
-		"\\\\DeclareDocumentCommand\\s*\\{?\\\\" .. e,
-	}, {
-		-- 词尾不用 \>：\v（very magic）下 \v...\> 实测不命中；\ze([^a-zA-Z]|$) 才对
-		[==[\v\\(re)?newcommand\*?\{?\\]==] .. vim.pesc(word) .. [==[\ze([^a-zA-Z]|$)]==],
-		[==[\v\\(re)?newenvironment\*?\{]==] .. vim.pesc(word) .. [==[\ze([^a-zA-Z]|$)]==],
-		[==[\v\\(re)?(def|let)\s*\\]==] .. vim.pesc(word) .. [==[\ze([^a-zA-Z]|$)]==],
-	})
-	return jump(hits, "命令/环境 " .. word)
+	return jump(scan(kind, needle), WHAT[kind] .. needle)
 end
 
----调试用：看光标被判成什么目标（测试/排错）
+---调试用：光标被判成什么目标（测试/排错）
 function M.debug_target()
 	local cmd, seg = enclosing_arg()
 	return { cmd = cmd, seg = seg, cword = vim.fn.expand("<cword>") }

@@ -11,10 +11,9 @@ function M.setup(buf)
     -- 文本上报 E219/E220）
     vim.bo[buf].includeexpr = 'v:lua.require("lang.tex").include_expr()'
 
-    -- gd：这台机器 tex 没有 LSP，原生 gd 只能“当前 buffer + 往回找”，跳不了
-    -- chapters/*.tex（实测：定义在后 / 跳文件都不跳）。这里用 vim.keymap.set
-    -- 直接注册（不走 wk.add：wk.add 只排队给 which-key，headless 下根不了）。
-    -- 以后在 Linux 上挂 texlab：有 client 就走 LSP 的 definition。
+    -- gd：本机 tex 没有 LSP，原生 gd 只能“当前 buffer + 往回找”（定义在后、
+    -- 跳文件都不跳）。用 vim.keymap.set 直注册（wk.add 只会给 which-key 排队）；
+    -- 以后挂上 texlab，有 client 就自动走 vim.lsp.buf.definition。
     vim.keymap.set("n", "gd", function()
         if #vim.lsp.get_clients({ bufnr = buf }) > 0 then
             vim.lsp.buf.definition()
@@ -56,37 +55,23 @@ function M.setup(buf)
     })
 end
 
--- gf / gF / <C-W>f 走 'includeexpr'：'isfname' 默认含 {}，gf 抓到的文本会带花括号；
--- vimtex 的 includeexpr 把它直接吐给 glob()（autoload/vimtex/include.vim 的
--- search_candidates_texinputs），而 fnameescape() 不转义花括号 → Vim 的 glob 把
--- {} 当花括号展开语法解析 → E219: Missing {. / E220: Missing }.
--- （触发条件：抓到的名字含花括号，且 vimtex 的前置解析失败——它的 input 正则要求
--- 命令在行首，所以注释掉的 \input{...}、非 input 命令的 {} 组都会撞。）
--- 这里包一层：先把 {…} 里的路径抽出来直接定位，失败再 pcall 走 vimtex 兜底。
+-- gf/gF/<C-W>f 走 'includeexpr'。vimtex 的实现把 gf 抓到的文本（'isfname' 含 {} →
+-- 带花括号）直接吐给 glob()，glob 又把 {} 当展开语法 → E219/E220（详因见 AGENTS.md §4.6）。
+-- 这里先剥出 {…} 里的路径自己定位，找不到再让 vimtex 兜底（TEXINPUTS / kpsewhich）。
 function M.include_expr()
     local raw = vim.v.fname
-    local name = raw:match("%{%s*([^{}]*)") or raw
-    name = (name:gsub("^%s*(.-)%s*$", "%1"))
+    local name = (raw:match("%{%s*([^{}]*)") or raw):match("^%s*(.-)%s*$")
 
-    local ok_root, root = pcall(function() return vim.b.vimtex.root end)
-    root = (ok_root and root) or vim.fn.expand("%:p:h")
-
+    local root = require("util.tex_jump").project_root()
     for _, cand in ipairs({ name, name .. ".tex", name .. ".bib" }) do
-        if cand ~= "" then
-            local hit = vim.fn.findfile(cand, root)
-            if hit and hit ~= "" then
-                return hit
-            end
+        local hit = cand ~= "" and vim.fn.findfile(cand, root) or ""
+        if hit ~= "" then
+            return hit
         end
     end
 
-    -- 兜底：vimtex 的 TEXINPUTS / kpsewhich 搜索（\command 名等不是文件，
-    -- 失败就原样返回，最多“找不到文件”，不炸 E219）
     local ok, res = pcall(vim.fn["vimtex#include#expr"])
-    if ok and type(res) == "string" and res ~= "" then
-        return res
-    end
-    return raw
+    return (ok and type(res) == "string" and res ~= "") and res or raw
 end
 
 return M

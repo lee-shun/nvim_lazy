@@ -153,7 +153,7 @@ io.write('clients: ', #vim.lsp.get_clients({bufnr=0}), '\n')" -c "qa!"
 32. **`util/wrap.lua` 的光标落点**：目标列 = 原字节列 + **插入起点偏移**（`s_start-1`）+ 前缀宽度，少任一项光标就落进插入的 `pattern{` 里；多字节落点要退到字符首字节（`clamp_cursor` 已做）；退出可视模式用 `feedkeys(esc, "nx")` **先退再落光标**（`x` 标志会立即处理 typeahead，headless 也能测落点），调用方（`lang/tex.lua` 的 `<leader>xb`）不能再补第二个 `<Esc>`。语义：光标留在被包内容本身上，选区在哪一端就停在哪一端。
 33. **原生 `gd` 在 LaTeX 里只能“当前 buffer + 往回找”**（实测：定义在后不跳、`gD` 也不跳、跳文件不跳；`vimtex` 只给了 `define` 模式）。tex 的 `gd` 已接 `util/tex_jump.lua`：`\ref`/`\label` key、`\cite` 的 bib key、命令与环境定义，rg 优先，没 rg 用 `glob(root..'/**/*.tex')` + Vim 正则兜底；命中多个就迳 quickfix（`qf=N`）。
 34. **`wk.add()` 不建键位**：它只把 spec 塞进 `which-key._queue`，只有 `setup()` 时排空才会 `vim.keymap.set`（headless 里永远排不空：`did_setup=true` 但 `#_queue=4`，`nmap <leader>xb` 返回 No mapping）→ 需要确定生效、能被测试的键位（如 `gd`）用 `vim.keymap.set({buffer=buf})` 直注册，wk.add 只当标签用。
-35. 本轮新增的 Vim 侧坑：very magic 下 **`\>` 不命中**（`\v...\foo\>` → -1），词尾用 `\ze([^a-zA-Z]|$)`（rg 侧用 `\b`）；`vim.fs.find` 的 `**` **不向下递归**（实测 n=0），递归找文件用 `vim.fn.glob(root .. '/**/*.tex', false, true)`；`\%c` 在 `match/matchstrpos` 里不支持（E1273，只有搜索类命令可用）；rg 的转义不能用 `vim.pesc`（它转义的 `\%` 在 Rust regex 里非法）。
+35. **tex 跳转的匹配一律用「字面串 + 词尾检查」**（`util/tex_jump.lua`），不用正则：Vim 正则与 rg 正则的转义规则不一样，两套正则不如一套字面串好维护。rg 只用来**列文件**（`rg --files -g '*.tex' -g '*.bib'`，没 rg 退回 `glob(root .. "/**/*.tex")`），两条路径都排序→结果稳定（上面的 jump 快照在两条路径下一字不差）。以前踩过的正则坑留着备查：very magic 下 `\>` 不命中（词尾要写 `\ze([^a-zA-Z]|$)`）；`vim.fs.find` 的 `**` 不向下递归（实测 n=0）；`\%c` 在 `match/matchstrpos` 里不支持（E1273，只有搜索类命令可用）；rg 转义不能用 `vim.pesc`（它转义的 `\%` 在 Rust regex 里非法）；Lua 模式里反斜杠不是转义符（`\\(` 是要匹配两个反斜杠，匹配一个写 `\(`）。
 
 ## 5. 工作方法论
 
@@ -165,6 +165,7 @@ io.write('clients: ', #vim.lsp.get_clients({bufnr=0}), '\n')" -c "qa!"
 ### 5.2 动手时
 - **警惕静默失败**：死选项、非法 JSON、`silent!` 吞错、lock 与 branch 不一致——没有报错只有功能悄悄没了。验证"功能在"，不只是"没报错"。
 - 修 bug 分三层：语法错（loadfile）/加载错（启动检查）/运行时错（开真实文件）。
+- **改 tex 编辑链（wrap / gd / gf / blink omni）后跑快照对账**：`nvim --headless -c "runtime tests/regression.lua" -c "qa!"`——盖 wrap 光标落点 12 例、gd/tex_jump 跳文件 12 例（有 rg / 没 rg 两条路径都要跑，结果必须一致）、gf 的 includeexpr 3 例、blink omni 候选；末尾要看到 `对账: N/N 一致`。重构时先拿快照当基准，改完 diff，差异必须能解释（本轮只有一处：多命中时首个命中按文件名排序，不再跟着 rg 的并发遍历顺序）。
 - 外部依赖环境变量化，默认值保持现状：`os.getenv("NVIM_XXX") or "原值"`。
 
 ### 5.3 收尾
