@@ -27,7 +27,7 @@
 
 ```
 init.lua                  → 版本检查（<0.11 退出）+ require("config").setup()
-lua/config/               → init / options / lazy / autocmds / keymaps
+lua/config/               → init / options / clipboard / lazy / autocmds / keymaps
 lua/plugins/{coding,editor,ui,ai,writing,run}/*.lua
                           → lazy spec；目录扫描加载（子目录无 init.lua，新增文件即生效）
 lua/util/                 → 自研：build（构建/运行）、wrap（LaTeX 包裹）、lsp（on_attach+LSP 键位）、project
@@ -82,6 +82,7 @@ io.write('clients: ', #vim.lsp.get_clients({bufnr=0}), '\n')" -c "qa!"
 - 插件状态：`require("lazy").plugins()`（**是函数**），`p._.loaded` / `p._.installed`。
 
 ### 3.4 headless 命令陷阱
+- 剪切板：`NVIM_CLIPBOARD=<后端> nvim --headless -c 'lua vim.cmd("Clipboard")' -c 'qa!'` 看判定；插桩 OSC52 发包见 §4.6 第 33 条。
 - `-c` 最多 **10 个**（11 个报错）；多步合并进一个 `-c "lua ..."` 块（autocmd 同步，块内无需 sleep）。
 - `io.write` 不接受 boolean（用 `tostring`）。
 - **`silent!` 吞错**——先不加跑一遍确认命令有效。
@@ -141,6 +142,13 @@ io.write('clients: ', #vim.lsp.get_clients({bufnr=0}), '\n')" -c "qa!"
 
 ### 4.5 Lua 语法
 29. `{...}[k]`（table constructor 直接下标）**不合法**，先存局部变量再索引。
+
+### 4.6 剪切板 / 终端（2026-12 实测，远程 ssh 卡死根因）
+30. **OSC52 的“读”主流终端根本不实现**：Windows Terminal 只写不读（microsoft/terminal#9479，2021 至今未实现），Tabby 只写且 base64 >1KB 会丢（Eugeny/tabby#10925），conhost/conpty 自己吞掉 OSC52 不转发，**wezterm 也不实现读**（本机 A/B 实测过）。会回答读查询的只有 kitty / Ghostty / iTerm2 / foot 这类（且需要允许 clipboard-read）。另 WT 自 2026-02 起把 OSC52 写入限定在窗口有焦点时（#19357），profile 选项 `compatibility.allowOSC52` 默认开。而 nvim 内置 `osc52.paste` 先发查询 `ESC]52;c;?ESC\` 等 1s，没回应就打印 **"Waiting for OSC 52 response from the terminal. Press Ctrl-C to interrupt..."** 再等 9s → 每次读 `+`/`*` 冻结 ~10s。
+31. **触发点比想象多**：`&clipboard` 含 unnamedplus 时 **连 `p` 都会调 paste**（headless 实测：`2yy`→1 次 copy；`2yy`+`p`→copy+paste；`:reg`→`+`/`*` 各两次；`getreg('+')`→paste）。所以 which-key / yanky 这类读寄存器的插件会把普通 yank 变成 10s 冻结。修法：`g.clipboard` **只注册 copy**，paste 返回“最近一次 yank 的行列表”——正好等于 provider 缓存里的 lines，会命中缓存并还原 regtype，`p`/`P` 完全正常（neovim#28611 里验证过的做法）。实测同一个三步操作：旧配置 40.1s，新配置 388ms。
+32. paste 桩的返回值**必须是行列表**：返回 `0`/`nil` 会报 `clipboard: provider returned invalid data`。`getreg('0')`/`getreg('"')` **不回调 provider**（实测），可安全用作兜底。
+33. 插桩办法：headless 下 `vim.api.nvim_ui_send` **可以覆盖**，用它统计 OSC52 的 query/write。踩到的 Lua 坑：`local b = s:match("^..(%a);(.*)$")` 只取**第一个**捕获，分类会全错——要 `local _, body = s:match(...)`。
+34. 查当前判定结果：`:Clipboard`（config/clipboard.lua 注册）打印判定后端 / provider / `&clipboard` / `$DISPLAY` `$TMUX` `$SSH_TTY` `$NVIM_CLIPBOARD`。
 
 ## 5. 工作方法论
 
